@@ -21,7 +21,7 @@ _ThresholdWatcher) so a percentage oscillating near a threshold doesn't spam rep
 each also has a "false" side for re-arming, but phrases.yaml only wires a phrase to "true"
 for those three - this narrates the requested once-per-edge behavior while keeping the
 underlying services genuinely two-sided for any other future consumer. `/charger_connected`
-is genuinely two-sided in phrases.yaml too, since both directions are worth announcing.
+has no phrase: current-only detection is not reliable enough to announce.
 
 A single net-current sensor can't tell "charger connected but outpaced by the robot's load"
 apart from "no charger at all" under arbitrary motion - both can produce the same negative

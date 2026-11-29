@@ -170,6 +170,8 @@ jumps straight past both.
 
 ### `/charger_connected` - no GPIO, current only
 
+Not announced by `lekiwi_audio`: this detection is not reliable enough to speak.
+
 With the INA260 wired between the battery and a Y-split (charge port + robot load - see
 [Wiring](#wiring)), net current alone can't tell "charger connected but outpaced by the
 robot's load" apart from "no charger at all" *under arbitrary motion* - both can produce the
@@ -193,7 +195,7 @@ values are pack/robot-specific and must be recalibrated for a different pack or 
 Once a determination exists, flipping it is debounced: the settled average has to clear the
 threshold by `charger_hysteresis_a` and stay there for `charger_flip_confirm_samples` settled
 readings in a row (any unsettled window resets the count), so a reading hovering near the
-threshold can't toggle and re-announce repeatedly. The first determination after startup
+threshold can't toggle repeatedly. The first determination after startup
 skips this and is made immediately.
 
 Detection latency for the first determination is `charger_rest_window_samples / publish_rate_hz`

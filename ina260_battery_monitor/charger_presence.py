@@ -69,7 +69,7 @@ class ChargerPresenceDetector:
 
         # Flipping needs to clear the threshold by the hysteresis band and stay there for
         # flip_confirm_samples settled readings, so a reading hovering near the threshold
-        # can't toggle (and re-announce) repeatedly.
+        # can't toggle repeatedly.
         if self._connected:
             wants_flip = mean_current < self._threshold_a - self._hysteresis_a
         else:
