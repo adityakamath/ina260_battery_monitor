@@ -31,7 +31,7 @@ flowchart LR
     N --> BS(["/battery_state"])
     N --> D(["/diagnostics"])
     BS --> EV["battery_events_node"]
-    EV --> L(["/battery_low<br/>/battery_critical<br/>/battery_full<br/>/charger_connected"])
+    EV --> L[["SetBool services<br/>/battery_low, /battery_critical<br/>/battery_full, /charger_connected"]]
 ```
 
 - **The service owns the measuring.** It samples the INA260, runs the battery model and writes its state to one small
@@ -77,7 +77,7 @@ flowchart TD
     D -- yes --> E{"new seq?"}
     E -- yes --> P["publish /battery_state"]
     E -- no --> Q["skip (already published)"]
-    P --> G["diagnostics OK, 1 Hz"]
+    P --> G["diagnostics (1 Hz)"]
     Q --> G
 ```
 
@@ -427,8 +427,8 @@ flowchart TD
     C -- yes --> D["seed from saved charge"]
     C -- no --> E["seed from OCV(V)"]
     B -- no --> F["integrate I over dt"]
-    D --> F
-    E --> F
+    D --> J
+    E --> J
     F --> G{"|I| <= rest threshold<br/>for rest_settle_s?"}
     G -- yes --> H["snap charge to OCV(V)"]
     G -- no --> I["keep integrated charge"]
@@ -436,6 +436,8 @@ flowchart TD
     I --> J
     J --> K["save charge periodically"]
 ```
+
+The first reading only seeds the counter; integration starts with the next sample.
 
 **Why a service, not a node.** The measuring used to live in the ROS node, so it stopped whenever the launch did: current was
 not integrated while the stack was down, a long gap made the saved charge stale (`state_max_stale_s`) and the estimate fell
