@@ -1,245 +1,129 @@
-"""Node-level unit tests for BatteryMonitorNode's status/health/message-mapping logic.
+"""BatteryMonitorNode reads the service's state file: message mapping, staleness and diagnostics."""
 
-Stubs INA260Sensor so these run without real I2C hardware - the sensor driver itself
-(register decoding) is exercised separately against the datasheet's documented layout
-in test_ina260_sensor.py.
-"""
+import math
 
 import pytest
 import rclpy
 from ina260_battery_monitor import battery_monitor_node as node_module
+from ina260_battery_monitor import state_file
 from sensor_msgs.msg import BatteryState
 
 
-class _FakeSensor:
-    """Records constructor args and returns a fixed (voltage, current, power) reading."""
-
-    last_instance = None
-
-    def __init__(self, bus_number, address):
-        self.bus_number = bus_number
-        self.address = address
-        self.reading = (14.8, 0.0, 0.0)
-        self.closed = False
-        _FakeSensor.last_instance = self
-
-    def check_identity(self):
-        pass
-
-    def read(self):
-        return self.reading
-
-    def close(self):
-        self.closed = True
-
-
-class _MissingSensor:
-    """Simulates no INA260 answering on the bus - check_identity() always fails."""
-
-    def __init__(self, bus_number, address):
-        pass
-
-    def check_identity(self):
-        raise node_module.INA260Error('simulated: no device at that address')
-
-    def close(self):
-        raise AssertionError('close() should never be called - the sensor never opened')
-
-
-@pytest.fixture(autouse=True)
-def fake_sensor(monkeypatch):
-    monkeypatch.setattr(node_module, 'INA260Sensor', _FakeSensor)
+def make_state(**over):
+    import time
+    state = {'version': state_file.SCHEMA_VERSION, 'seq': 1, 'monotonic_ns': time.monotonic_ns(), 'wall_time': time.time(),
+             'sensor_ok': True, 'error': None, 'sensor_errors': 0, 'voltage': 11.1, 'current': -1.0, 'power': -11.1,
+             'charge_ah': 1.2, 'capacity_ah': 2.55, 'design_capacity_ah': 2.55, 'percentage': 1.2 / 2.55,
+             'power_supply_status': BatteryState.POWER_SUPPLY_STATUS_DISCHARGING,
+             'power_supply_health': BatteryState.POWER_SUPPLY_HEALTH_GOOD,
+             'power_supply_technology': BatteryState.POWER_SUPPLY_TECHNOLOGY_LION, 'present': True, 'serial_number': 'S1',
+             'location': 'base', 'smoothed_current_a': -1.0, 'time_to_full_s': None, 'time_to_empty_s': 4320.0}
+    state.update(over)
+    return state
 
 
 @pytest.fixture
-def node(tmp_path):
-    n = node_module.BatteryMonitorNode(
-        parameter_overrides=[
-            rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-        ]
-    )
+def path(tmp_path):
+    return str(tmp_path / 'state.json')
+
+
+@pytest.fixture
+def node(path):
+    n = node_module.BatteryMonitorNode(parameter_overrides=[rclpy.parameter.Parameter('state_source_path', value=path)])
+    n.published, n.diagnostics = [], []
+    n._publisher.publish = n.published.append
+    n._diagnostics_pub.publish = n.diagnostics.append
     yield n
     n.destroy_node()
 
 
-class TestStatus:
-
-    def test_idle_current_is_not_charging(self, node):
-        assert node._status(0.0) == BatteryState.POWER_SUPPLY_STATUS_NOT_CHARGING
-
-    def test_positive_current_is_charging(self, node):
-        assert node._status(1.0) == BatteryState.POWER_SUPPLY_STATUS_CHARGING
-
-    def test_negative_current_is_discharging(self, node):
-        assert node._status(-1.0) == BatteryState.POWER_SUPPLY_STATUS_DISCHARGING
-
-    def test_idle_at_full_charge_is_full(self, node):
-        node._coulomb_counter.seed(voltage=4.20 * node._cell_count)
-        assert node._status(0.0) == BatteryState.POWER_SUPPLY_STATUS_FULL
+def status_of(node):
+    return node.diagnostics[-1].status[0]
 
 
-class TestHealth:
+class TestBatteryState:
 
-    def test_normal_voltage_is_good(self, node):
-        assert node._health(3.80 * node._cell_count) == BatteryState.POWER_SUPPLY_HEALTH_GOOD
-
-    def test_below_cutoff_is_dead(self, node):
-        assert node._health(2.5 * node._cell_count) == BatteryState.POWER_SUPPLY_HEALTH_DEAD
-
-    def test_above_cutoff_is_overvoltage(self, node):
-        assert (
-            node._health(4.5 * node._cell_count)
-            == BatteryState.POWER_SUPPLY_HEALTH_OVERVOLTAGE
-        )
-
-
-class TestOnTimer:
-
-    def test_publishes_battery_state_with_expected_fields(self, node, monkeypatch):
-        published = []
-        monkeypatch.setattr(node._publisher, 'publish', published.append)
-        _FakeSensor.last_instance.reading = (14.8, 0.5, 7.4)
-
+    def test_a_fresh_state_becomes_a_battery_state_message(self, node, path):
+        state_file.write_state(path, make_state())
         node._on_timer()
+        msg = node.published[0]
+        assert msg.voltage == pytest.approx(11.1) and msg.current == pytest.approx(-1.0)
+        assert msg.percentage == pytest.approx(1.2 / 2.55)
+        assert msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_DISCHARGING
+        assert msg.power_supply_technology == BatteryState.POWER_SUPPLY_TECHNOLOGY_LION
+        assert (msg.present, msg.serial_number, msg.location, msg.header.frame_id) == (True, 'S1', 'base', 'base_link')
+        assert math.isnan(msg.temperature) and msg.design_capacity == pytest.approx(2.55)
 
-        assert len(published) == 1
-        msg = published[0]
-        assert msg.voltage == pytest.approx(14.8)
-        assert msg.current == pytest.approx(0.5)
-        assert msg.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
-        assert msg.present is True
-        assert msg.design_capacity == node._design_capacity_ah
-
-    def test_current_polarity_inverted_flips_sign(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(node_module, 'INA260Sensor', _FakeSensor)
-        n = node_module.BatteryMonitorNode(
-            parameter_overrides=[
-                rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-                rclpy.parameter.Parameter('current_polarity_inverted', value=True),
-            ]
-        )
-        try:
-            published = []
-            monkeypatch.setattr(n._publisher, 'publish', published.append)
-            _FakeSensor.last_instance.reading = (14.8, 0.5, 7.4)
-
-            n._on_timer()
-
-            assert published[0].current == pytest.approx(-0.5)
-        finally:
-            n.destroy_node()
-
-    def test_sensor_read_error_skips_publish(self, node, monkeypatch):
-        published = []
-        monkeypatch.setattr(node._publisher, 'publish', published.append)
-
-        def _raise():
-            raise node_module.INA260Error('simulated I2C failure')
-
-        monkeypatch.setattr(_FakeSensor.last_instance, 'read', _raise)
-
+    def test_each_service_sample_is_published_once(self, node, path):
+        state_file.write_state(path, make_state(seq=7))
         node._on_timer()
-
-        assert published == []
-
-
-class TestBatteryDiagnostics:
-
-    def test_charging_publishes_time_to_full(self, node, monkeypatch):
-        published = []
-        monkeypatch.setattr(node._diagnostics_pub, 'publish', published.append)
-        _FakeSensor.last_instance.reading = (11.1, 1.0, 11.1)  # 3.7V/cell - within GOOD range
-
         node._on_timer()
-
-        assert len(published) == 1
-        status = published[0].status[0]
-        assert status.name == 'battery: ina260'
-        assert status.level == node_module.DiagnosticStatus.OK
-        keys = {kv.key for kv in status.values}
-        assert 'time_to_full_sec' in keys
-        assert 'time_to_empty_sec' not in keys
-
-    def test_discharging_publishes_time_to_empty(self, node, monkeypatch):
-        published = []
-        monkeypatch.setattr(node._diagnostics_pub, 'publish', published.append)
-        _FakeSensor.last_instance.reading = (14.8, -1.0, 14.8)
-
+        assert len(node.published) == 1
+        state_file.write_state(path, make_state(seq=8))
         node._on_timer()
+        assert len(node.published) == 2
 
-        status = published[0].status[0]
-        keys = {kv.key for kv in status.values}
-        assert 'time_to_empty_sec' in keys
-        assert 'time_to_full_sec' not in keys
 
-    def test_idle_current_publishes_no_eta(self, node, monkeypatch):
-        published = []
-        monkeypatch.setattr(node._diagnostics_pub, 'publish', published.append)
-        _FakeSensor.last_instance.reading = (14.8, 0.0, 0.0)
+class TestStale:
 
+    def test_a_missing_file_publishes_nothing_and_says_the_service_is_not_running(self, node):
         node._on_timer()
+        assert node.published == []
+        assert status_of(node).level == node_module.DiagnosticStatus.ERROR
+        assert 'not running' in status_of(node).message
 
-        status = published[0].status[0]
-        keys = {kv.key for kv in status.values}
-        assert 'time_to_full_sec' not in keys
-        assert 'time_to_empty_sec' not in keys
-        assert 'idle' in status.message.lower()
+    def test_an_old_state_publishes_nothing_and_says_it_stopped_updating(self, node, path):
+        state_file.write_state(path, make_state(monotonic_ns=1))              # written long ago
+        node._on_timer()
+        assert node.published == []
+        assert 'stopped updating' in status_of(node).message
 
-    def test_publish_diagnostics_false_skips_topic_entirely(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(node_module, 'INA260Sensor', _FakeSensor)
-        n = node_module.BatteryMonitorNode(
-            parameter_overrides=[
-                rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-                rclpy.parameter.Parameter('publish_diagnostics', value=False),
-            ]
-        )
+    def test_a_failed_sensor_read_publishes_nothing_and_reports_the_error(self, node, path):
+        state_file.write_state(path, make_state(sensor_ok=False, error='I2C read failed'))
+        node._on_timer()
+        assert node.published == []
+        assert 'I2C read failed' in status_of(node).message
+
+    def test_publishing_resumes_when_the_service_comes_back(self, node, path):
+        node._on_timer()
+        state_file.write_state(path, make_state())
+        node._on_timer()
+        assert len(node.published) == 1
+
+
+class TestDiagnostics:
+
+    def test_discharging_reports_time_to_empty(self, node, path):
+        state_file.write_state(path, make_state())
+        node._on_timer()
+        keys = {kv.key for kv in status_of(node).values}
+        assert 'time_to_empty_sec' in keys and 'time_to_full_sec' not in keys
+        assert status_of(node).level == node_module.DiagnosticStatus.OK
+        assert status_of(node).name == 'battery: ina260'
+
+    def test_charging_reports_time_to_full(self, node, path):
+        state_file.write_state(path, make_state(time_to_full_s=1800.0, time_to_empty_s=None, current=1.0,
+                                                power_supply_status=BatteryState.POWER_SUPPLY_STATUS_CHARGING))
+        node._on_timer()
+        keys = {kv.key for kv in status_of(node).values}
+        assert 'time_to_full_sec' in keys and 'time_to_empty_sec' not in keys
+
+    def test_idle_reports_no_eta(self, node, path):
+        state_file.write_state(path, make_state(time_to_full_s=None, time_to_empty_s=None))
+        node._on_timer()
+        assert 'idle' in status_of(node).message.lower()
+
+    def test_a_dead_pack_is_an_error(self, node, path):
+        state_file.write_state(path, make_state(power_supply_health=BatteryState.POWER_SUPPLY_HEALTH_DEAD))
+        node._on_timer()
+        assert status_of(node).level == node_module.DiagnosticStatus.ERROR
+
+    def test_publish_diagnostics_false_skips_the_topic(self, path):
+        n = node_module.BatteryMonitorNode(parameter_overrides=[
+            rclpy.parameter.Parameter('state_source_path', value=path),
+            rclpy.parameter.Parameter('publish_diagnostics', value=False)])
         try:
             assert not hasattr(n, '_diagnostics_pub')
-            n._on_timer()  # must not raise
+            n._on_timer()                                                       # must not raise
         finally:
             n.destroy_node()
-
-
-class TestHardwareMissing:
-    """No INA260 answering at startup must warn and shut down cleanly, not crash."""
-
-    def test_sets_hardware_missing_flag(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(node_module, 'INA260Sensor', _MissingSensor)
-        n = node_module.BatteryMonitorNode(
-            parameter_overrides=[
-                rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-            ]
-        )
-        try:
-            assert n.hardware_missing is True
-        finally:
-            n.destroy_node()
-
-    def test_never_creates_publisher_or_timer(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(node_module, 'INA260Sensor', _MissingSensor)
-        n = node_module.BatteryMonitorNode(
-            parameter_overrides=[
-                rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-            ]
-        )
-        try:
-            assert not hasattr(n, '_publisher')
-            assert not hasattr(n, '_timer')
-            assert not hasattr(n, '_diagnostics_pub')
-        finally:
-            n.destroy_node()
-
-    def test_destroy_node_does_not_touch_sensor_or_state(self, tmp_path, monkeypatch):
-        # _MissingSensor.close() raises if called - destroy_node() must not call it, and
-        # must not try to save coulomb-counter state that was never seeded from a reading.
-        monkeypatch.setattr(node_module, 'INA260Sensor', _MissingSensor)
-        n = node_module.BatteryMonitorNode(
-            parameter_overrides=[
-                rclpy.parameter.Parameter('state_file_path', value=str(tmp_path / 'state.yaml')),
-            ]
-        )
-        n.destroy_node()  # must not raise
-        assert not (tmp_path / 'state.yaml').exists()
-
-    def test_healthy_sensor_does_not_set_hardware_missing(self, node):
-        assert node.hardware_missing is False

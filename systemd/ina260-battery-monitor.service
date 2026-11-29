@@ -1,0 +1,22 @@
+[Unit]
+Description=INA260 battery monitor (continuous measurement, reports only)
+After=local-fs.target
+
+[Service]
+Type=simple
+# Runs as the robot's user, which must be in the `i2c` group (change it with `systemctl edit`)
+User=ubuntu
+# PYTHONPATH (where the workspace installed this package) and CONFIGS ("--config a.yaml --config b.yaml") come from
+# here; scripts/install-service.sh writes the file. With no CONFIGS the service uses /etc/ina260-battery-monitor/*.yaml
+# or the package's own config.
+EnvironmentFile=-/etc/ina260-battery-monitor/environment
+ExecStart=/usr/bin/python3 -m ina260_battery_monitor.service $CONFIGS
+# the state file the ROS node and `ina260_battery_status` read (tmpfs), and the persisted charge + history
+RuntimeDirectory=ina260-battery-monitor
+RuntimeDirectoryMode=0755
+StateDirectory=ina260-battery-monitor
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

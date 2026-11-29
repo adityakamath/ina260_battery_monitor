@@ -1,30 +1,43 @@
-/**/battery_monitor_node:
+# The measuring is done by the battery service (ina260_battery_monitor.service, a systemd unit with no ROS in it): the
+# `battery_service` section is its pack model and settings. The ROS node (`battery_monitor_node`) only publishes what the
+# service measured, so it has just the publishing parameters. The service reads this file with --config (repeatable, later
+# files win), the node gets it as a normal ROS params file.
+/**/battery_service:
   ros__parameters:
+    sensor: ina260                   # ina260 (I2C) or mock (no hardware: tests, sim)
     i2c_bus: 1
-    i2c_address: 0x40          # Adafruit INA260 default address (0x40-0x4F via ADDR pins)
-    publish_rate_hz: 20.0      # fast on purpose - shortens charger_connected's detection latency
-    frame_id: base_link
-    current_polarity_inverted: true  # flip if wiring reads charging as negative current
+    i2c_address: 0x40                # Adafruit INA260 default address (0x40-0x4F via ADDR pins)
+    sample_rate_hz: 20.0             # fast on purpose - shortens charger_connected's detection latency
+    state_output_path: ""            # empty: $INA260_BATTERY_STATE, else /run/ina260-battery-monitor/state.json
+    state_file_path: ""              # the persisted charge; empty: /var/lib/ina260-battery-monitor/state.yaml, else ~/.local/state/...
+    history_interval_s: 10.0         # one line every 10 s in history.csv next to the charge state (5 MB, then rotated)
 
-    chemistry: LION              # LIPO or LION - selects the OCV table in ocv_tables.py
+    current_polarity_inverted: true  # flip if wiring reads charging as negative current
+    chemistry: LION                  # LIPO or LION - selects the OCV table in ocv_tables.py
     cell_count: 3
-    design_capacity_ah: 2.55     # 2550 mAh stock; 5.6 for the extended dual-pack version
-    voltage_min_per_cell: 3.0    # below this -> power_supply_health = DEAD (matches the pack's own BMS cutoff)
-    voltage_max_per_cell: 4.2    # above this -> power_supply_health = OVERVOLTAGE
+    design_capacity_ah: 2.55         # 2550 mAh stock; 5.6 for the extended dual-pack version
+    voltage_min_per_cell: 3.0        # below this -> power_supply_health = DEAD (matches the pack's own BMS cutoff)
+    voltage_max_per_cell: 4.2        # above this -> power_supply_health = OVERVOLTAGE
 
     idle_current_threshold_a: 0.05   # |current| below this -> NOT_CHARGING / FULL status
     rest_current_threshold_a: 0.05   # |current| below this counts as "at rest" for OCV recal
     rest_settle_s: 60.0              # must be at rest this long before recalibrating from OCV
     state_save_interval_s: 90.0
     state_max_stale_s: 3600.0        # discard saved state older than this, reseed from OCV instead
+    eta_current_ema_alpha: 0.01      # ~5s time constant at sample_rate_hz=20
 
     serial_number: ""
     location: ""
 
+/**/battery_monitor_node:
+  ros__parameters:
+    publish_rate_hz: 20.0            # battery_state goes out at most this often (each new service sample once)
+    frame_id: base_link
+    state_source_path: ""            # empty: the service's default state file
+    stale_after_s: 2.0               # a state older than this (or a failed sensor read): publish nothing, ERROR on /diagnostics
     publish_diagnostics: true        # time-to-full/time-to-empty as a DiagnosticArray entry
     diagnostics_topic: diagnostics
     diagnostics_rate_hz: 1.0         # ETA changes over minutes; independent of publish_rate_hz
-    eta_current_ema_alpha: 0.01      # ~5s time constant at publish_rate_hz=20 - see battery_monitor_node.py
 
 /**/battery_events_node:
   ros__parameters:

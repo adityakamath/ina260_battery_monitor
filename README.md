@@ -6,31 +6,99 @@
 [![CI](https://github.com/adityakamath/ina260_battery_monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/adityakamath/ina260_battery_monitor/actions/workflows/ci.yml)
 ![License](https://img.shields.io/github/license/adityakamath/ina260_battery_monitor?label=License)
 
-Publishes [`sensor_msgs/BatteryState`](https://docs.ros.org/en/kilted/p/sensor_msgs/interfaces/msg/BatteryState.html)
-from an [Adafruit INA260](https://www.adafruit.com/product/4226) current/voltage/power
-sensor over I2C, with software coulomb counting for charge and percentage estimation.
+Measures an [Adafruit INA260](https://www.adafruit.com/product/4226) current/voltage/power sensor **continuously**,
+in a small service that has no ROS in it, and publishes
+[`sensor_msgs/BatteryState`](https://docs.ros.org/en/kilted/p/sensor_msgs/interfaces/msg/BatteryState.html) from it.
+Charge and percentage come from software coulomb counting. The measuring runs whether or not the robot's launch does, so
+the battery is tracked across launches and while charging with ROS off, and its level can be read with the stack down.
 
 **Status:** Built and tested on a Raspberry Pi 5 running ROS 2 Kilted (Ubuntu 24.04, aarch64). CI also builds and tests it on Jazzy and Lyrical.
-Talks to the INA260 directly over Linux `i2c-dev` via `smbus2`.
+The service talks to the INA260 directly over Linux `i2c-dev` via `smbus2`.
+
+## How it works
+
+```mermaid
+flowchart LR
+    S["INA260<br/>I2C 0x40"] -->|"20 Hz"| SVC
+    subgraph SVC["ina260-battery-monitor (systemd, no ROS)"]
+        direction TB
+        M["coulomb counter<br/>+ OCV recalibration"] --> E["ETA"]
+    end
+    SVC -->|"atomic write"| F[("state.json<br/>/run/ina260-battery-monitor")]
+    SVC --> H[("history.csv<br/>persisted charge")]
+    F --> N["battery_monitor_node"]
+    F --> C["ina260_battery_status<br/>(no ROS)"]
+    N --> BS(["/battery_state"])
+    N --> D(["/diagnostics"])
+    BS --> EV["battery_events_node"]
+    EV --> L(["/battery_low<br/>/battery_critical<br/>/battery_full<br/>/charger_connected"])
+```
+
+- **The service owns the measuring.** It samples the INA260, runs the battery model and writes its state to one small
+  JSON file. It only **reports**: it never shuts the machine down or acts on a low battery.
+- **The ROS node only publishes.** It reads that file and turns each new sample into a `BatteryState` (and a diagnostics
+  entry). It has no I2C, no model and no calibration of its own.
+- **A silent service is visible.** If the state is older than `stale_after_s`, or the last sensor read failed, the node
+  publishes **nothing** (the topic goes silent, so consumers notice) and puts an `ERROR` on `/diagnostics`; it never repeats
+  an old reading. Publishing resumes by itself when the service is back.
+- **Nothing is lost when ROS restarts.** Kill and relaunch the whole stack, or run with no stack at all: the charge keeps
+  being integrated, and `ina260_battery_status` still answers.
+
+Behaviour when the service goes away and comes back:
+
+```mermaid
+sequenceDiagram
+    participant S as Service
+    participant F as state.json
+    participant N as battery_monitor_node
+    participant R as ROS consumers
+    S->>F: new sample (seq n)
+    N->>F: read
+    N->>R: /battery_state, diagnostics OK
+    Note over S: service stops or sensor read fails
+    N->>F: read (age > stale_after_s)
+    N--xR: nothing published (topic silent)
+    N->>R: /diagnostics ERROR
+    Note over S: service restarts
+    S->>F: new sample
+    N->>F: read (fresh, new seq)
+    N->>R: /battery_state resumes, diagnostics OK
+```
+
+Each tick of the node:
+
+```mermaid
+flowchart TD
+    A["timer tick"] --> B["read state file"]
+    B --> C{"readable and<br/>sensor_ok?"}
+    C -- no --> X["publish nothing<br/>diagnostics ERROR"]
+    C -- yes --> D{"age <= stale_after_s?"}
+    D -- no --> X
+    D -- yes --> E{"new seq?"}
+    E -- yes --> P["publish /battery_state"]
+    E -- no --> Q["skip (already published)"]
+    P --> G["diagnostics OK, 1 Hz"]
+    Q --> G
+```
 
 ## Features
 
-- **Direct register access**: reads bus voltage and current straight off the
-  INA260's registers (`smbus2`), decoded per the TI INA260 datasheet (SBOS866), and
-  computes power as voltage x current - no Blinka platform-detection layer in the loop
-- **Software coulomb counting**: integrates current over time for a continuous
-  charge/percentage estimate (`coulomb_counter.py`)
-- **Rest-triggered OCV recalibration**: bounds coulomb-counting drift by snapping the
-  accumulator back to an open-circuit-voltage-derived estimate whenever the pack has
-  been idle past `rest_settle_s` - see [Design notes](#design-notes)
-- **State persistence**: accumulated charge is periodically written to disk and
-  reloaded on startup, so a restart doesn't lose track of SoC mid-discharge; state
-  older than `state_max_stale_s` is distrusted and the estimate reseeds from OCV instead
-- **Configurable pack model**: cell count, chemistry (`LIPO`/`LION`), design capacity,
-  and voltage cutoffs for `power_supply_health`/`power_supply_status` are all parameters
-- **Service-backed battery events** (`battery_events_node`): turns `/battery_state` into
-  discrete `std_srvs/SetBool` events - low/critical/full battery - for anything that
-  watches `_service_event` introspection, like a spoken indicator (see
+- **Continuous measurement** in a systemd service (`Restart=always`), independent of ROS and of any launch
+- **Direct register access**: reads bus voltage and current straight off the INA260's registers (`smbus2`), decoded per the
+  TI INA260 datasheet (SBOS866), and computes power as voltage x current - no Blinka platform-detection layer in the loop
+- **Software coulomb counting**: integrates current over time for a continuous charge/percentage estimate
+  (`coulomb_counter.py`)
+- **Rest-triggered OCV recalibration**: bounds coulomb-counting drift by snapping the accumulator back to an
+  open-circuit-voltage-derived estimate whenever the pack has been idle past `rest_settle_s` - see
+  [Design notes](#design-notes)
+- **State persistence**: accumulated charge is periodically written to disk and reloaded on startup, so a restart doesn't
+  lose track of SoC mid-discharge; state older than `state_max_stale_s` is distrusted and the estimate reseeds from OCV
+- **History log**: one line every `history_interval_s` (voltage, current, percentage) in `history.csv`, rotated at 5 MB
+- **Configurable pack model**: cell count, chemistry (`LIPO`/`LION`), design capacity, and voltage cutoffs for
+  `power_supply_health`/`power_supply_status` are all parameters
+- **Readable without ROS**: `ina260_battery_status` and the JSON state file work with the robot stack down
+- **Service-backed battery events** (`battery_events_node`): turns `/battery_state` into discrete `std_srvs/SetBool` events -
+  low/critical/full battery - for anything that watches `_service_event` introspection, like a spoken indicator (see
   [Battery events](#battery-events))
 
 ## Wiring
@@ -47,6 +115,17 @@ sense path) needs to share a ground reference with whatever it talks I2C to - no
 single-battery robot where that host is powered from the same pack, but worth a
 continuity check (battery `-` to INA260 `GND`) if voltage readings look off.
 
+```mermaid
+flowchart LR
+    BAT["Battery +"] --> V["INA260<br/>VIN+ to VIN-"]
+    V --> Y(("Y-split"))
+    Y --> CH["charge port"]
+    Y --> LD["robot load"]
+    BN["Battery -"] --- GND["common ground<br/>(also INA260 logic GND)"]
+    GND --- CH
+    GND --- LD
+```
+
 ## Quick Start
 
 ```bash
@@ -55,6 +134,31 @@ git clone https://github.com/adityakamath/ina260_battery_monitor.git
 cd ~/ros2_ws
 colcon build --packages-select ina260_battery_monitor
 source install/setup.bash
+```
+
+**1. Install the service** (once per robot; needs `sudo`, and your user must be in the `i2c` group):
+
+```bash
+~/ros2_ws/src/ina260_battery_monitor/scripts/install-service.sh                       # package config
+scripts/install-service.sh --config config/battery.yaml --config my_overrides.yaml     # layered configs, later wins
+scripts/install-service.sh --dry-run                                                   # show what it would write
+```
+
+It copies [`systemd/ina260-battery-monitor.service`](systemd/ina260-battery-monitor.service) into `/etc/systemd/system`,
+writes `/etc/ina260-battery-monitor/environment` (where this package is installed, and the `--config` list), then enables and
+starts the service, and puts an `ina260_battery_status` command in `/usr/local/bin` (it needs no ROS). `--user NAME` runs it as another user (the unit defaults to `ubuntu`).
+
+**2. Check it:**
+
+```bash
+ina260_battery_status          # 18.1%  11.41 V  +0.87 A  charging  (state 0.0 s old)
+systemctl status ina260-battery-monitor
+journalctl -u ina260-battery-monitor -f
+```
+
+**3. Run the ROS side** (publishes `/battery_state`, `/diagnostics` and the events):
+
+```bash
 ros2 launch ina260_battery_monitor battery_monitor.launch.py
 ```
 
@@ -67,10 +171,81 @@ Studio's LeKiwi kit stock battery (E326S, 3S1P Li-ion, 2550 mAh). Running a diff
 pack? Edit the file (cell count, chemistry, capacity, voltage cutoffs, I2C address) or
 run the [calibration wizard](#calibration) below before relying on the published values.
 
+## Using it
+
+### Read the battery without ROS
+
+```bash
+ina260_battery_status                 # one line; exit status 0 fresh, 2 missing or stale
+ina260_battery_status --json          # the whole state, plus `fresh`, `age_s` and `path`
+ina260_battery_status --max-age 5     # how old counts as stale (default 2 s)
+cat /run/ina260-battery-monitor/state.json
+```
+
+### The state file
+
+One JSON object, replaced atomically (`rename`) on every sample, mode `0644`. Ages use `monotonic_ns`, which every process
+on the machine shares, so an age does not jump when the wall clock is corrected.
+
+| Field | Meaning |
+|---|---|
+| `version`, `seq` | Schema version (1), and a counter that goes up every sample |
+| `monotonic_ns`, `wall_time` | When it was written (`CLOCK_MONOTONIC` ns; Unix seconds) |
+| `sensor_ok`, `error`, `sensor_errors` | Whether the last I2C read worked, why not, and how many have failed. The last good values stay in the file, flagged |
+| `voltage`, `current`, `power` | Volts, amps (positive = charging), watts |
+| `charge_ah`, `percentage` | Estimated charge (Ah) and state of charge (0 to 1) |
+| `capacity_ah`, `design_capacity_ah` | Both equal the design capacity (no fade tracking yet) |
+| `power_supply_status`, `_health`, `_technology` | The `sensor_msgs/BatteryState` codes |
+| `time_to_full_s`, `time_to_empty_s`, `smoothed_current_a` | ETA from the smoothed current; `null` when idle |
+| `serial_number`, `location`, `present`, `cell_count`, `chemistry` | Pack identity |
+
+Any program can read it: open, parse, check that `sensor_ok` is true and that `monotonic_ns` is recent.
+
+### The ROS node
+
+- `/battery_state` (`sensor_msgs/BatteryState`): each new service sample once, at most `publish_rate_hz` times a second.
+- `/diagnostics`: `battery: ina260` at `diagnostics_rate_hz` - the time-to-full/time-to-empty figure (see
+  [below](#time-to-full--time-to-empty)), `ERROR` when the service is not running, has stopped updating or its sensor read
+  failed, and `ERROR` for a dead pack.
+- When the service is down the topic is **silent**, by design. Seeing no `/battery_state` while the node runs means the
+  service is not running: `systemctl status ina260-battery-monitor`.
+
+### Without hardware (tests, sim)
+
+```bash
+python3 -m ina260_battery_monitor.service --sensor mock --once                   # one cycle, prints the state
+python3 -m ina260_battery_monitor.service --sensor mock --output /tmp/state.json  # keep running with a fixed 11.1 V, -1 A
+INA260_BATTERY_STATE=/tmp/state.json ros2 run ina260_battery_monitor battery_monitor_node
+```
+
+`mock_voltage` and `mock_current` in `battery_service` set what the mock reads. `INA260_BATTERY_STATE` points the service,
+the node and `ina260_battery_status` at another state file.
+
+### Files and paths
+
+| What | Where |
+|---|---|
+| State file (read by everything) | `$INA260_BATTERY_STATE`, else `/run/ina260-battery-monitor/state.json`, else `$XDG_RUNTIME_DIR/ina260-battery-monitor/`, else `/tmp/ina260-battery-monitor/` |
+| Persisted charge (`state_file_path`) | `/var/lib/ina260-battery-monitor/state.yaml` when that directory exists, else `~/.local/state/ina260-battery-monitor/state.yaml` |
+| History log | `history.csv` next to the persisted charge (`history_log_path` to move it) |
+| Service config | `--config` (repeatable, later wins), else `$INA260_BATTERY_CONFIG`, else `/etc/ina260-battery-monitor/*.yaml`, else the package's `config/battery.yaml` |
+
+### Managing the service
+
+```bash
+sudo systemctl restart ina260-battery-monitor      # after editing a config file
+sudo systemctl stop ina260-battery-monitor         # the node then goes silent and reports an ERROR - expected
+sudo systemctl disable --now ina260-battery-monitor
+```
+
+The unit runs the service as an ordinary user with the system `python3` and this package on `PYTHONPATH`, so after moving the
+workspace re-run `install-service.sh`. Only the service reads the sensor in normal operation, but I2C reads are atomic
+transactions: [`ina260_calibrate`](#calibration) can run while the service is up.
+
 ## Calibration
 
-`ina260_calibrate` is a standalone CLI (no ROS graph needed) for working out
-`config/battery.yaml`'s pack-specific values after wiring the battery to the INA260
+`ina260_calibrate` is a standalone CLI (no ROS graph needed, and it can run while the battery service is up) for working out
+`config/battery.yaml`'s pack-specific values (the `battery_service` section) after wiring the battery to the INA260
 and the INA260 to the RPi over I2C:
 
 ```bash
@@ -94,12 +269,22 @@ netted out correctly rather than ignored.
 
 ## Parameters
 
+All parameters live in [`config/battery.yaml`](config/battery.yaml), in two sections. **`battery_service`** is read by the
+service (with `--config`); **`battery_monitor_node`** is read by the ROS node (a normal ROS params file). An older file that
+still has the pack-model keys under `battery_monitor_node` keeps working: the service reads them, and `battery_service` wins.
+
+### `battery_service` (the measuring service)
+
 | Parameter | Default | Description |
 |---|---|---|
+| `sensor` | `ina260` | `ina260` (I2C) or `mock` (no hardware: tests, sim) |
 | `i2c_bus` | `1` | Linux I2C bus number (`/dev/i2c-N`) |
 | `i2c_address` | `0x40` | INA260 I2C address (`0x40`-`0x4F` via `ADDR` pins) |
-| `publish_rate_hz` | `20.0` | `BatteryState` publish rate - fast on purpose, see `/charger_connected` below |
-| `frame_id` | `base_link` | Header frame ID on published messages |
+| `sample_rate_hz` | `20.0` | How often the sensor is read - fast on purpose, see `/charger_connected` below |
+| `state_output_path` | `""` | The state file; empty: see [Files and paths](#files-and-paths) |
+| `state_file_path` | `""` | Where the charge is persisted; empty: see [Files and paths](#files-and-paths) |
+| `history_log_path` | `""` | The history log; empty: next to the persisted charge |
+| `history_interval_s` | `10.0` | Seconds between history lines |
 | `current_polarity_inverted` | `false` | Flip current sign if wiring reads charging as negative |
 | `chemistry` | `LION` | `LIPO` or `LION` - selects the OCV table in `ocv_tables.py` |
 | `cell_count` | `3` | Series cell count |
@@ -109,15 +294,22 @@ netted out correctly rather than ignored.
 | `idle_current_threshold_a` | `0.05` | `\|current\|` below this → `NOT_CHARGING`/`FULL` status |
 | `rest_current_threshold_a` | `0.05` | `\|current\|` below this counts as "at rest" for OCV recalibration |
 | `rest_settle_s` | `60.0` | Must be at rest this long before recalibrating from OCV |
-| `state_file_path` | `<package>/state/state.yaml` | Where coulomb-counter state is persisted (gitignored, package-relative by default) |
-| `state_save_interval_s` | `90.0` | How often state is written to disk |
-| `state_max_stale_s` | `3600.0` | Discard saved state older than this; reseed from OCV instead |
-| `serial_number` | `""` | `BatteryState.serial_number` |
-| `location` | `""` | `BatteryState.location` |
+| `state_save_interval_s` | `90.0` | How often the charge is written to disk |
+| `state_max_stale_s` | `3600.0` | Discard a saved charge older than this; reseed from OCV instead |
+| `eta_current_ema_alpha` | `0.01` | EMA smoothing factor for the current used in the ETA (~5 s time constant at 20 Hz) - lower is smoother/slower to react |
+| `serial_number`, `location` | `""` | `BatteryState.serial_number` / `.location` |
+
+### `battery_monitor_node` (the ROS publisher)
+
+| Parameter | Default | Description |
+|---|---|---|
+| `publish_rate_hz` | `20.0` | Most `BatteryState` messages per second; each new service sample goes out once |
+| `frame_id` | `base_link` | Header frame ID on published messages |
+| `state_source_path` | `""` | The state file to read; empty: the service's default |
+| `stale_after_s` | `2.0` | A state older than this (or a failed sensor read) is stale: publish nothing, `ERROR` on `/diagnostics` |
 | `publish_diagnostics` | `true` | Publish time-to-full/time-to-empty as a `DiagnosticArray` entry (see below) |
 | `diagnostics_topic` | `diagnostics` | Topic for the battery `DiagnosticArray` entry |
-| `diagnostics_rate_hz` | `1.0` | How often the diagnostics entry is published; the ETA smoothing itself still updates on every sample |
-| `eta_current_ema_alpha` | `0.01` | EMA smoothing factor for the current used in the ETA calculation (~5s time constant at `publish_rate_hz=20`) - lower is smoother/slower to react |
+| `diagnostics_rate_hz` | `1.0` | How often the diagnostics entry is published |
 
 ## Time-to-full / time-to-empty
 
@@ -125,7 +317,7 @@ netted out correctly rather than ignored.
 entry (`status.name = 'battery: ina260'`) instead of a custom message - the same convention
 `lekiwi_navigation`'s `waypoint_recorder_node` already uses for its own derived, non-`BatteryState` data.
 
-Current is EMA-smoothed (`eta_current_ema_alpha`) before the estimate, since a single raw reading is noisy
+Current is EMA-smoothed in the service (`eta_current_ema_alpha`) before the estimate, since a single raw reading is noisy
 enough (motor draw spikes, I2C jitter) that dividing by it directly would make the ETA jitter wildly between
 publishes. See `battery_eta.py`.
 
@@ -228,10 +420,32 @@ open-circuit-voltage lookup table says for the resting voltage.
 capacity-fade tracking (no estimate of a "last full capacity" that degrades with pack
 age/cycles).
 
-`state_file_path` defaults to a `state/` directory inside the package itself (gitignored,
-resolved relative to `battery_monitor_node.py`'s own file location) rather than `~/.ros` -
-keeps persisted runtime state out of the home directory without hardcoding a path that
-would break on a different machine or checkout location.
+```mermaid
+flowchart TD
+    A["new sample (V, I)"] --> B{"first reading?"}
+    B -- yes --> C{"saved charge fresh<br/>(within state_max_stale_s)?"}
+    C -- yes --> D["seed from saved charge"]
+    C -- no --> E["seed from OCV(V)"]
+    B -- no --> F["integrate I over dt"]
+    D --> F
+    E --> F
+    F --> G{"|I| <= rest threshold<br/>for rest_settle_s?"}
+    G -- yes --> H["snap charge to OCV(V)"]
+    G -- no --> I["keep integrated charge"]
+    H --> J["percentage, status, ETA"]
+    I --> J
+    J --> K["save charge periodically"]
+```
+
+**Why a service, not a node.** The measuring used to live in the ROS node, so it stopped whenever the launch did: current was
+not integrated while the stack was down, a long gap made the saved charge stale (`state_max_stale_s`) and the estimate fell
+back to a resting-voltage guess, and the battery could not be read at all with the stack off. A separate process that
+samples around the clock fixes all three, keeps the model in one place, and leaves the ROS side a thin publisher. The service
+has no ROS dependency, so it also stays independent of the middleware.
+
+**Why a file, not a socket.** A small JSON file replaced by `rename` is the simplest interface that works for every reader:
+atomic, readable with `cat`, no connection to manage, and a reader that starts late or restarts needs nothing from the writer.
+It lives on tmpfs (`/run`), so the 20 Hz writes cost no flash wear.
 
 ## Limitations
 

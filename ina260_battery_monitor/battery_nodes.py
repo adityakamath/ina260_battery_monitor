@@ -14,10 +14,6 @@ from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 def main(args=None):
     rclpy.init(args=args)
     monitor = BatteryMonitorNode()
-    if monitor.hardware_missing:
-        monitor.destroy_node()
-        rclpy.try_shutdown()
-        return
     events = BatteryEventsNode()
     executor = SingleThreadedExecutor()
     executor.add_node(monitor)
