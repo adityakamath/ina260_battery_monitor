@@ -18,7 +18,7 @@
     design_capacity_ah: 2.55         # 2550 mAh stock; 5.6 for the extended dual-pack version
     voltage_min_per_cell: 3.0        # below this -> power_supply_health = DEAD (matches the pack's own BMS cutoff)
     voltage_max_per_cell: 4.2        # above this -> power_supply_health = OVERVOLTAGE
-    min_operating_voltage_v: 10.8    # pack volts: below this (discharging) the robot should not be driven; the pack cut out at 10.4 V under load
+    min_operating_voltage_v: 10.5    # pack volts: below this (discharging) the robot should not be driven; the pack cut out at 10.4 V under 1.7 A and sags about 0.2 V per amp
 
     idle_current_threshold_a: 0.05   # |current| below this -> NOT_CHARGING / FULL status
     rest_current_threshold_a: 0.05   # |current| below this counts as "at rest" for OCV recal

@@ -304,7 +304,7 @@ still has the pack-model keys under `battery_monitor_node` keeps working: the se
 | `design_capacity_ah` | `2.55` | Pack design capacity |
 | `voltage_min_per_cell` | `3.0` | Below this → `power_supply_health = DEAD` |
 | `voltage_max_per_cell` | `4.2` | Above this → `power_supply_health = OVERVOLTAGE` |
-| `min_operating_voltage_v` | `10.8` | Pack voltage below which the robot should not be driven while discharging (3S: 3.6 V per cell, above the 10.4 V at which this pack cut out under load). Read by other tools, such as the ros2-skill motion gate; the service itself does not act on it |
+| `min_operating_voltage_v` | `10.5` | Pack voltage below which the robot should not be driven while discharging (3S: 3.5 V per cell, just above the 10.4 V at which this pack cut out under 1.7 A; the pack sags about 0.2 V per amp, so 10.8 V already blocked at about half charge with the stack idle). Read by other tools, such as the ros2-skill motion gate; the service itself does not act on it |
 | `idle_current_threshold_a` | `0.05` | `\|current\|` below this → `NOT_CHARGING`/`FULL` status |
 | `rest_current_threshold_a` | `0.05` | `\|current\|` below this counts as "at rest" for OCV recalibration |
 | `rest_settle_s` | `60.0` | Must be at rest this long before recalibrating from OCV |
