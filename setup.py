@@ -28,7 +28,7 @@ setup(
         'console_scripts': [
             'battery_monitor_node = ina260_battery_monitor.battery_monitor_node:main',
             'battery_events_node = ina260_battery_monitor.battery_events_node:main',
-            'battery_nodes = ina260_battery_monitor.battery_nodes:main',
+            'battery_nodes = ina260_battery_monitor.battery_events_node:main_combined',
             'ina260_calibrate = ina260_battery_monitor.calibrate:main',
             'ina260_battery_service = ina260_battery_monitor.service:main',
             'ina260_battery_status = ina260_battery_monitor.status:main',

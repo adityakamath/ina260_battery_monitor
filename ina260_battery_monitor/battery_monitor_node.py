@@ -84,7 +84,7 @@ class BatteryMonitorNode(Node):
         super().__init__('battery_monitor_node', **kwargs)
 
         # The rate this node publishes at; the service samples at its own rate (20 Hz by default) and the node publishes
-        # each new sample at most this often. charger_presence.py's windows are in samples, so keep them in step.
+        # each new sample at most this often. the charger-presence windows in battery_events_node.py are in samples, so keep them in step.
         self.declare_parameter('publish_rate_hz', 20.0)
         self.declare_parameter('frame_id', 'base_link')
         self.declare_parameter('state_source_path', '')   # empty: the service's default path (INA260_BATTERY_STATE or /run/...)

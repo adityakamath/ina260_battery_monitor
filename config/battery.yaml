@@ -13,11 +13,12 @@
     history_interval_s: 10.0         # one line every 10 s in history.csv next to the charge state (5 MB, then rotated)
 
     current_polarity_inverted: true  # flip if wiring reads charging as negative current
-    chemistry: LION                  # LIPO or LION - selects the OCV table in ocv_tables.py
+    chemistry: LION                  # LIPO or LION - selects the OCV table in engine.py
     cell_count: 3
     design_capacity_ah: 2.55         # 2550 mAh stock; 5.6 for the extended dual-pack version
     voltage_min_per_cell: 3.0        # below this -> power_supply_health = DEAD (matches the pack's own BMS cutoff)
     voltage_max_per_cell: 4.2        # above this -> power_supply_health = OVERVOLTAGE
+    min_operating_voltage_v: 10.8    # pack volts: below this (discharging) the robot should not be driven; the pack cut out at 10.4 V under load
 
     idle_current_threshold_a: 0.05   # |current| below this -> NOT_CHARGING / FULL status
     rest_current_threshold_a: 0.05   # |current| below this counts as "at rest" for OCV recal
@@ -53,7 +54,7 @@
     full_battery_hysteresis: 0.02    # must drop back below threshold - this before re-arming
 
     # /charger_connected - bench-measured on this exact robot/pack (2026-09-13), see
-    # charger_presence.py. Recalibrate no_charger_idle_current_a for a different pack/robot.
+    # battery_events_node.py. Recalibrate no_charger_idle_current_a for a different pack/robot.
     no_charger_idle_current_a: -1.72     # this robot's resting current, charger off, stack up
     charger_current_margin_a: 0.4        # threshold = -1.32 A; measured connected rest was -0.60 A
     charger_rest_spread_threshold_a: 0.35  # max-min within the window must stay under this to count as settled

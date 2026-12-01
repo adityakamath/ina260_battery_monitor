@@ -1,11 +1,11 @@
 """Tests for ChargerPresenceDetector: rest-window spread gating + baseline threshold.
 
 Calibration values below (idle_current_threshold, margin) match the LeKiwi bench
-measurement in charger_presence.py's module docstring, so test cases read the same as
+measurement in battery_events_node.py's charger-presence section, so test cases read the same as
 the real numbers rather than arbitrary ones.
 """
 
-from ina260_battery_monitor.charger_presence import ChargerPresenceDetector
+from ina260_battery_monitor.battery_events_node import ChargerPresenceDetector
 
 _NO_CHARGER_IDLE_A = -1.72
 _MARGIN_A = 0.4  # threshold = -1.32

@@ -81,13 +81,26 @@ flowchart TD
     Q --> G
 ```
 
+### Code layout
+
+| Module | What it holds |
+|---|---|
+| `service.py` | The systemd service: samples the sensor, writes the state file and the history log (no ROS) |
+| `engine.py` | The battery model (no ROS): OCV tables, the coulomb counter with its rest recalibration and persistence, the ETA smoother, and the engine that combines them |
+| `ina260_sensor.py` | Register-level INA260 access over I2C |
+| `state_file.py` | Writing, reading and ageing the state file, shared by the service, the node and the status command |
+| `status.py` | `ina260_battery_status`: prints the state file, no ROS |
+| `battery_monitor_node.py` | Publishes `BatteryState` and diagnostics from the state file |
+| `battery_events_node.py` | The `/battery_low`, `/battery_critical`, `/battery_full` and `/charger_connected` services, the charger-presence detector they use, and `main_combined`, which runs both nodes in one process (the `battery_nodes` executable) |
+| `calibrate.py` | `ina260_calibrate`: the one-time setup wizard (see [Calibration](#calibration)) |
+
 ## Features
 
 - **Continuous measurement** in a systemd service (`Restart=always`), independent of ROS and of any launch
 - **Direct register access**: reads bus voltage and current straight off the INA260's registers (`smbus2`), decoded per the
   TI INA260 datasheet (SBOS866), and computes power as voltage x current - no Blinka platform-detection layer in the loop
 - **Software coulomb counting**: integrates current over time for a continuous charge/percentage estimate
-  (`coulomb_counter.py`)
+  (`engine.py`)
 - **Rest-triggered OCV recalibration**: bounds coulomb-counting drift by snapping the accumulator back to an
   open-circuit-voltage-derived estimate whenever the pack has been idle past `rest_settle_s` - see
   [Design notes](#design-notes)
@@ -286,11 +299,12 @@ still has the pack-model keys under `battery_monitor_node` keeps working: the se
 | `history_log_path` | `""` | The history log; empty: next to the persisted charge |
 | `history_interval_s` | `10.0` | Seconds between history lines |
 | `current_polarity_inverted` | `false` | Flip current sign if wiring reads charging as negative |
-| `chemistry` | `LION` | `LIPO` or `LION` - selects the OCV table in `ocv_tables.py` |
+| `chemistry` | `LION` | `LIPO` or `LION` - selects the OCV table in `engine.py` |
 | `cell_count` | `3` | Series cell count |
 | `design_capacity_ah` | `2.55` | Pack design capacity |
 | `voltage_min_per_cell` | `3.0` | Below this → `power_supply_health = DEAD` |
 | `voltage_max_per_cell` | `4.2` | Above this → `power_supply_health = OVERVOLTAGE` |
+| `min_operating_voltage_v` | `10.8` | Pack voltage below which the robot should not be driven while discharging (3S: 3.6 V per cell, above the 10.4 V at which this pack cut out under load). Read by other tools, such as the ros2-skill motion gate; the service itself does not act on it |
 | `idle_current_threshold_a` | `0.05` | `\|current\|` below this → `NOT_CHARGING`/`FULL` status |
 | `rest_current_threshold_a` | `0.05` | `\|current\|` below this counts as "at rest" for OCV recalibration |
 | `rest_settle_s` | `60.0` | Must be at rest this long before recalibrating from OCV |
@@ -319,7 +333,7 @@ entry (`status.name = 'battery: ina260'`) instead of a custom message - the same
 
 Current is EMA-smoothed in the service (`eta_current_ema_alpha`) before the estimate, since a single raw reading is noisy
 enough (motor draw spikes, I2C jitter) that dividing by it directly would make the ETA jitter wildly between
-publishes. See `battery_eta.py`.
+publishes. See `engine.py`.
 
 | `status.values` key | Present when | Meaning |
 |---|---|---|
@@ -368,7 +382,7 @@ With the INA260 wired between the battery and a Y-split (charge port + robot loa
 [Wiring](#wiring)), net current alone can't tell "charger connected but outpaced by the
 robot's load" apart from "no charger at all" *under arbitrary motion* - both can produce the
 same negative net reading. `/charger_connected` doesn't try to solve that case: it only ever
-updates from a settled, at-rest reading (`ChargerPresenceDetector`, in `charger_presence.py`),
+updates from a settled, at-rest reading (`ChargerPresenceDetector`, in `battery_events_node.py`),
 holding its last determination while the robot is active rather than guessing off a driving
 reading.
 
@@ -452,7 +466,7 @@ It lives on tmpfs (`/run`), so the 20 Hz writes cost no flash wear.
 ## Limitations
 
 **Rest detection can be fooled by a balanced charge + load.** With the [wiring](#wiring)
-above, "net current near zero" is how `coulomb_counter.py` decides the pack is at rest
+above, "net current near zero" is how `engine.py` decides the pack is at rest
 and safe to recalibrate against the open-circuit-voltage table. But a charger and the
 robot's load can also cancel to a near-zero *net* reading while both are actually
 flowing - current is genuinely passing through the pack's internal resistance, so the

@@ -17,9 +17,9 @@ import sys
 import time
 
 from ina260_battery_monitor.ina260_sensor import INA260Error, INA260Sensor
-from ina260_battery_monitor.ocv_tables import OCV_TABLES
+from ina260_battery_monitor.engine import OCV_TABLES
 
-# Covers both the LIPO and LION tables in ocv_tables.py with a little margin either side.
+# Covers both the LIPO and LION tables in engine.py with a little margin either side.
 _PLAUSIBLE_CELL_VOLTAGE_RANGE = (2.5, 4.35)
 
 _APPLIED_KEYS = (

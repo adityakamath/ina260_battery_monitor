@@ -1,7 +1,7 @@
 """Tests for BatteryETA: EMA smoothing and time-to-full/time-to-empty estimation."""
 
 import pytest
-from ina260_battery_monitor.battery_eta import BatteryETA
+from ina260_battery_monitor.engine import BatteryETA
 
 _DESIGN_CAPACITY_AH = 5.0
 
