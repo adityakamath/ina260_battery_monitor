@@ -1,7 +1,7 @@
 # INA260 ROS 2 Battery Monitor
 
 ![Project Status](https://img.shields.io/badge/Status-Active-green)
-![ROS 2](https://img.shields.io/badge/ROS%202-Kilted%20%7C%20Jazzy-blue?style=flat&logo=ros&logoSize=auto)
+![ROS 2](https://img.shields.io/badge/ROS%202-Jazzy%20%7C%20Kilted%20%7C%20Lyrical-blue?style=flat&logo=ros&logoSize=auto)
 ![Python](https://img.shields.io/badge/Python-3-blue?style=flat&logo=python&logoColor=white)
 [![CI](https://github.com/adityakamath/ina260_battery_monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/adityakamath/ina260_battery_monitor/actions/workflows/ci.yml)
 ![License](https://img.shields.io/github/license/adityakamath/ina260_battery_monitor?label=License)
