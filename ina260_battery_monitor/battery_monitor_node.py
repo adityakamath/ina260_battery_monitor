@@ -9,12 +9,15 @@ When the service is not running, or its last sensor read failed, the state is st
 topic goes silent, so consumers see it) and reports an ERROR on /diagnostics instead of repeating an old reading.
 """
 
+import signal
 import time
 
 import rclpy
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 from ina260_battery_monitor import state_file
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import BatteryState
 
 _HEALTH_GOOD = BatteryState.POWER_SUPPLY_HEALTH_GOOD
@@ -133,13 +136,21 @@ class BatteryMonitorNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Ctrl+C and SIGTERM only set a flag: rclpy's own handlers can segfault while a node is destroyed.
+    stop = []
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.append(True))
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = BatteryMonitorNode()
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
+        while not stop and rclpy.ok():
+            executor.spin_once(timeout_sec=0.5)
     finally:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)  # ros2 launch repeats Ctrl+C; finish cleanup
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
 

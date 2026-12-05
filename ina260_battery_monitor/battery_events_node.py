@@ -31,6 +31,7 @@ the charger-presence section below), holding its last determination while the ro
 measurements backing this are documented there.
 """
 
+import signal
 from collections import deque
 from typing import Callable
 
@@ -38,9 +39,10 @@ import rclpy
 from ina260_battery_monitor.battery_monitor_node import BatteryMonitorNode
 from rclpy._rclpy_pybind11.service_introspection import ServiceIntrospectionState
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import BatteryState
 from std_srvs.srv import SetBool
 
@@ -304,15 +306,21 @@ class BatteryEventsNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Ctrl+C and SIGTERM only set a flag: rclpy's own handlers can segfault while a node is destroyed.
+    stop = []
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.append(True))
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = BatteryEventsNode()
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        pass
-    except ExternalShutdownException:
-        pass
+        while not stop and rclpy.ok():
+            executor.spin_once(timeout_sec=0.5)
     finally:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)  # ros2 launch repeats Ctrl+C; finish cleanup
+        executor.shutdown()
         node.destroy_node()
         rclpy.try_shutdown()
 
@@ -323,17 +331,22 @@ def main_combined(args=None):
     The two always run together (events consumes the monitor's /battery_state) and each extra Python process costs a few
     percent of a core. Node names and parameters are unchanged, so the same params files apply.
     """
-    rclpy.init(args=args)
+    # Ctrl+C and SIGTERM only set a flag: rclpy's own handlers can segfault while a node is destroyed.
+    stop = []
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, lambda *_: stop.append(True))
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     monitor = BatteryMonitorNode()
     events = BatteryEventsNode()
     executor = SingleThreadedExecutor()
     executor.add_node(monitor)
     executor.add_node(events)
     try:
-        executor.spin()
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        while not stop and rclpy.ok():
+            executor.spin_once(timeout_sec=0.5)
     finally:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)  # ros2 launch repeats Ctrl+C; finish cleanup
         executor.shutdown()
         events.destroy_node()
         monitor.destroy_node()
