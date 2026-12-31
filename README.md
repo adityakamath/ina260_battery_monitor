@@ -195,6 +195,8 @@ ina260_battery_status --max-age 5     # how old counts as stale (default 2 s)
 cat /run/ina260-battery-monitor/state.json
 ```
 
+[`ros2_launch_manager`](https://github.com/adityakamath/ros2_launch_manager) reads the same file for its battery guard (`source: file`, `path: /run/ina260-battery-monitor/state.json`, `field: percentage`), so a stack start can be refused or warned about on a low battery. It needs only the service, not the ROS node.
+
 ### The state file
 
 One JSON object, replaced atomically (`rename`) on every sample, mode `0644`. Ages use `monotonic_ns`, which every process
